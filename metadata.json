@@ -1,0 +1,6 @@
+{
+  "name": "ResumeRank",
+  "description": "Evaluate and rank multiple resumes out of 100 with detailed rubric breakdowns and downloadable PDF reports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
