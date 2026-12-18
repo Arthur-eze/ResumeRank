@@ -11,7 +11,11 @@ import {
 } from 'lucide-react';
 import {CandidateInspector} from './components/CandidateInspector';
 import {ResetConfirmModal} from './components/ResetConfirmModal';
+import {SymmetricBackground} from './components/SymmetricBackground';
 import type {EvaluatedResume, QueuedFile} from './types';
+
+const STORAGE_RESUMES_KEY = 'resumerank_resumes_v1';
+const STORAGE_KEYWORDS_KEY = 'resumerank_keywords_v1';
 
 const ROLE_PRESETS = [
   {label: 'Software Engineer', keywords: 'Python, TypeScript, React, SQL, Docker, REST API, Git'},
@@ -79,10 +83,32 @@ function getRatingTextColor(rating: string): string {
   }
 }
 
+function loadSavedResumes(): EvaluatedResume[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_RESUMES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as EvaluatedResume[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadSavedKeywords(): string {
+  try {
+    return localStorage.getItem(STORAGE_KEYWORDS_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
 export default function App() {
-  const [resumes, setResumes] = useState<EvaluatedResume[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [jobKeywords, setJobKeywords] = useState('');
+  const [resumes, setResumes] = useState<EvaluatedResume[]>(() => loadSavedResumes());
+  const [selectedId, setSelectedId] = useState<string | null>(() => {
+    const initial = loadSavedResumes();
+    return initial.length > 0 ? initial[0].id : null;
+  });
+  const [jobKeywords, setJobKeywords] = useState<string>(() => loadSavedKeywords());
   const [inputMode, setInputMode] = useState<'files' | 'paste'>('files');
   const [queuedFiles, setQueuedFiles] = useState<QueuedFile[]>([]);
   const [pastedName, setPastedName] = useState('');
@@ -90,42 +116,29 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [isDragging, setIsDragging] = useState(false);
 
-  const [isLoadingInitial, setIsLoadingInitial] = useState(true);
   const [isEvaluating, setIsEvaluating] = useState(false);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [isResetModalOpen, setIsResetModalOpen] = useState(false);
-  const [isResetting, setIsResetting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pasteTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
-    let active = true;
-    fetch('/api/resumes')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!active || !data) return;
-        if (Array.isArray(data.resumes)) {
-          setResumes(data.resumes);
-          if (data.resumes.length > 0) {
-            setSelectedId(data.resumes[0].id);
-          }
-        }
-        if (typeof data.jobKeywords === 'string') {
-          setJobKeywords(data.jobKeywords);
-        }
-      })
-      .catch(() => {
-        // Ignore initial fetch error; user can still evaluate cleanly
-      })
-      .finally(() => {
-        if (active) setIsLoadingInitial(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+    try {
+      localStorage.setItem(STORAGE_RESUMES_KEY, JSON.stringify(resumes));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [resumes]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYWORDS_KEY, jobKeywords);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [jobKeywords]);
 
   const filteredResumes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -242,6 +255,7 @@ export default function App() {
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
           jobKeywords,
+          existingResumes: resumes,
           submissions,
         }),
       });
@@ -279,48 +293,27 @@ export default function App() {
     }
   }
 
-  async function handleDeleteResume(id: string) {
+  function handleDeleteResume(id: string) {
     setErrorMessage(null);
-    try {
-      const response = await fetch(`/api/resumes/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-      });
-      const data = (await response.json()) as {resumes?: EvaluatedResume[]; error?: string};
-      if (!response.ok) {
-        throw new Error(data.error || 'Failed to remove candidate.');
-      }
-      const next = data.resumes ?? [];
-      setResumes(next);
-      if (selectedId === id) {
-        setSelectedId(next.length > 0 ? next[0].id : null);
-      }
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to remove candidate.');
+    const next = resumes
+      .filter((item) => item.id !== id)
+      .map((item, idx) => ({...item, rank: idx + 1}));
+    setResumes(next);
+    if (selectedId === id) {
+      setSelectedId(next.length > 0 ? next[0].id : null);
     }
   }
 
-  async function handleConfirmReset() {
-    setIsResetting(true);
+  function handleConfirmReset() {
+    setResumes([]);
+    setSelectedId(null);
+    setQueuedFiles([]);
+    setPastedName('');
+    setPastedText('');
+    setJobKeywords('');
+    setSearchQuery('');
     setErrorMessage(null);
-    try {
-      const response = await fetch('/api/reset', {method: 'POST'});
-      if (!response.ok) {
-        throw new Error('Failed to reset workspace.');
-      }
-      setResumes([]);
-      setSelectedId(null);
-      setQueuedFiles([]);
-      setPastedName('');
-      setPastedText('');
-      setJobKeywords('');
-      setSearchQuery('');
-      setIsResetModalOpen(false);
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to reset workspace.');
-      setIsResetModalOpen(false);
-    } finally {
-      setIsResetting(false);
-    }
+    setIsResetModalOpen(false);
   }
 
   async function handleDownloadPdf() {
@@ -359,9 +352,11 @@ export default function App() {
       (inputMode === 'paste' && pastedText.trim().length >= 20));
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-cyan-50/50 via-slate-50 to-sky-50/50 text-slate-900">
+    <div className="relative min-h-screen text-slate-900">
+      <SymmetricBackground />
+
       {/* Top Bar: 3-Zone Contract */}
-      <header className="border-t-2 border-t-cyan-500 border-b border-sky-200/80 bg-white/95 backdrop-blur-xs">
+      <header className="relative z-10 border-t-2 border-t-cyan-500 border-b border-sky-200/80 bg-white/90 backdrop-blur-sm">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-8 px-6">
           <a
             href="#top"
@@ -405,7 +400,7 @@ export default function App() {
         </div>
       </header>
 
-      <main id="top" className="mx-auto max-w-7xl px-6 py-8">
+      <main id="top" className="relative z-10 mx-auto max-w-7xl px-6 py-8">
         {/* Clean Editorial Intro */}
         <section className="mb-8 flex flex-col justify-between gap-4 border-b border-sky-200/80 pb-6 md:flex-row md:items-end">
           <div className="max-w-2xl">
@@ -422,7 +417,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setIsResetModalOpen(true)}
-                className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-sky-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-600 whitespace-nowrap shrink-0"
+                className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-sky-200 bg-white/95 px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-600 whitespace-nowrap shrink-0"
               >
                 <RotateCcw className="h-4 w-4" aria-hidden="true" />
                 <span>Reset</span>
@@ -437,7 +432,7 @@ export default function App() {
           <section
             id="submit"
             aria-label="Resume submission"
-            className="rounded-xl border border-sky-200/80 bg-white p-6 lg:col-span-5"
+            className="rounded-xl border border-sky-200/80 bg-white/95 p-6 backdrop-blur-xs lg:col-span-5"
           >
             <div className="flex items-baseline justify-between gap-4">
               <h2 className="text-lg font-semibold text-sky-950">Submit Resumes</h2>
@@ -464,7 +459,7 @@ export default function App() {
                     key={preset.label}
                     type="button"
                     onClick={() => setJobKeywords(preset.keywords)}
-                    className="rounded-md border border-sky-200 bg-sky-50/70 px-2.5 py-1 text-xs font-medium text-sky-900 transition-colors hover:border-cyan-300 hover:bg-cyan-50 whitespace-nowrap shrink-0"
+                    className="rounded-md border border-sky-200 bg-sky-50/80 px-2.5 py-1 text-xs font-medium text-sky-900 transition-colors hover:border-cyan-300 hover:bg-cyan-50 whitespace-nowrap shrink-0"
                   >
                     {preset.label}
                   </button>
@@ -630,9 +625,9 @@ export default function App() {
 
           {/* Right Column: Rankings & Inspector */}
           <section id="rankings" aria-label="Ranked evaluation results" className="lg:col-span-7">
-            <div className="overflow-hidden rounded-xl border border-sky-200/80 bg-white">
+            <div className="overflow-hidden rounded-xl border border-sky-200/80 bg-white/95 backdrop-blur-xs">
               {/* Panel Toolbar */}
-              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-sky-200/80 bg-gradient-to-r from-white to-cyan-50/35 px-6 py-4">
+              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-sky-200/80 bg-gradient-to-r from-white to-cyan-50/40 px-6 py-4">
                 <div>
                   <h2 className="text-lg font-semibold text-sky-950">Ranked Leaderboard</h2>
                   <p className="mt-0.5 text-xs text-slate-500">
@@ -672,13 +667,7 @@ export default function App() {
                 )}
               </div>
 
-              {isLoadingInitial ? (
-                <div className="space-y-3 p-6">
-                  <div className="h-10 animate-pulse rounded-lg bg-sky-100/70" />
-                  <div className="h-10 animate-pulse rounded-lg bg-sky-100/70" />
-                  <div className="h-10 animate-pulse rounded-lg bg-sky-100/70" />
-                </div>
-              ) : resumes.length === 0 ? (
+              {resumes.length === 0 ? (
                 /* Empty State */
                 <div className="px-6 py-16 text-center">
                   <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-cyan-200 bg-cyan-50 text-cyan-700">
@@ -835,7 +824,7 @@ export default function App() {
             <span className="text-xs text-slate-500">Evaluated consistently on the Python backend</span>
           </div>
 
-          <div className="mt-4 grid grid-cols-1 divide-y divide-sky-100 rounded-xl border border-sky-200/80 bg-white md:grid-cols-5 md:divide-x md:divide-y-0">
+          <div className="mt-4 grid grid-cols-1 divide-y divide-sky-100 rounded-xl border border-sky-200/80 bg-white/95 backdrop-blur-xs md:grid-cols-5 md:divide-x md:divide-y-0">
             {RUBRIC_GUIDE.map((item) => (
               <div key={item.title} className="p-5">
                 <div className="font-mono text-xs font-semibold tabular-nums text-cyan-700">{item.points}</div>
@@ -850,7 +839,7 @@ export default function App() {
       <ResetConfirmModal
         isOpen={isResetModalOpen}
         resumeCount={resumes.length}
-        isResetting={isResetting}
+        isResetting={false}
         onCancel={() => setIsResetModalOpen(false)}
         onConfirm={handleConfirmReset}
       />

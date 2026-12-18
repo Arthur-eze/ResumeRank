@@ -7,34 +7,6 @@ import {fileURLToPath} from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-interface ResumeBreakdown {
-  structure: number;
-  impact: number;
-  skills: number;
-  experience: number;
-  readability: number;
-}
-
-interface EvaluatedResume {
-  id: string;
-  rank: number;
-  candidateName: string;
-  filename: string;
-  score: number;
-  rating: string;
-  wordCount: number;
-  breakdown: ResumeBreakdown;
-  matchedSkills: string[];
-  actionVerbsCount: number;
-  metricsCount: number;
-  strengths: string[];
-  improvements: string[];
-  previewText: string;
-}
-
-let sessionResumes: EvaluatedResume[] = [];
-let sessionJobKeywords = '';
-
 function runPythonBackend<T>(payload: Record<string, unknown>): Promise<T> {
   return new Promise((resolve, reject) => {
     const scriptPath = path.resolve(__dirname, 'backend', 'evaluator.py');
@@ -51,9 +23,7 @@ function runPythonBackend<T>(payload: Record<string, unknown>): Promise<T> {
       stderr += chunk.toString('utf-8');
     });
 
-    py.on('error', (err) => {
-      reject(err);
-    });
+    py.on('error', reject);
 
     py.on('close', (code) => {
       if (code !== 0) {
@@ -78,24 +48,12 @@ async function startServer() {
 
   app.use(express.json({limit: '25mb'}));
 
-  app.get('/api/resumes', (_req, res) => {
-    res.json({
-      resumes: sessionResumes,
-      jobKeywords: sessionJobKeywords,
-    });
-  });
-
   app.post('/api/evaluate', async (req, res) => {
     try {
       const body = req.body as {
         jobKeywords?: string;
-        submissions?: Array<{
-          id?: string;
-          filename?: string;
-          candidateName?: string;
-          contentBase64?: string;
-          rawText?: string;
-        }>;
+        existingResumes?: unknown[];
+        submissions?: unknown[];
       };
 
       const submissions = Array.isArray(body.submissions) ? body.submissions : [];
@@ -104,28 +62,18 @@ async function startServer() {
         return;
       }
 
-      if (typeof body.jobKeywords === 'string') {
-        sessionJobKeywords = body.jobKeywords;
-      }
-
       const result = await runPythonBackend<{
-        resumes: EvaluatedResume[];
+        resumes: unknown[];
         addedCount: number;
         errors: string[];
       }>({
         action: 'evaluate',
-        jobKeywords: sessionJobKeywords,
-        existingResumes: sessionResumes,
+        jobKeywords: typeof body.jobKeywords === 'string' ? body.jobKeywords : '',
+        existingResumes: Array.isArray(body.existingResumes) ? body.existingResumes : [],
         submissions,
       });
 
-      sessionResumes = result.resumes;
-      res.json({
-        resumes: sessionResumes,
-        jobKeywords: sessionJobKeywords,
-        addedCount: result.addedCount,
-        errors: result.errors,
-      });
+      res.json(result);
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to evaluate resumes.',
@@ -133,47 +81,22 @@ async function startServer() {
     }
   });
 
-  app.delete('/api/resumes/:id', async (req, res) => {
-    try {
-      const {id} = req.params;
-      const remaining = sessionResumes.filter((item) => item.id !== id);
-      const result = await runPythonBackend<{resumes: EvaluatedResume[]}>({
-        action: 'rank',
-        resumes: remaining,
-      });
-      sessionResumes = result.resumes;
-      res.json({resumes: sessionResumes});
-    } catch (err) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Failed to update rankings.',
-      });
-    }
-  });
-
-  app.post('/api/reset', (_req, res) => {
-    sessionResumes = [];
-    sessionJobKeywords = '';
-    res.json({resumes: [], jobKeywords: ''});
-  });
-
   app.post('/api/export-pdf', async (req, res) => {
     try {
       const body = req.body as {
-        resumes?: EvaluatedResume[];
+        resumes?: unknown[];
         jobKeywords?: string;
       };
-      const targetResumes =
-        Array.isArray(body.resumes) && body.resumes.length > 0 ? body.resumes : sessionResumes;
-
-      if (targetResumes.length === 0) {
+      const resumes = Array.isArray(body.resumes) ? body.resumes : [];
+      if (resumes.length === 0) {
         res.status(400).json({error: 'No evaluated resumes available to export.'});
         return;
       }
 
       const result = await runPythonBackend<{pdfBase64: string}>({
         action: 'export_pdf',
-        resumes: targetResumes,
-        jobKeywords: typeof body.jobKeywords === 'string' ? body.jobKeywords : sessionJobKeywords,
+        resumes,
+        jobKeywords: typeof body.jobKeywords === 'string' ? body.jobKeywords : '',
       });
 
       const pdfBuffer = Buffer.from(result.pdfBase64, 'base64');

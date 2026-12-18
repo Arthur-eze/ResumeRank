@@ -570,43 +570,49 @@ def generate_pdf_report(resumes: list, job_keywords: str = "") -> bytes:
     return b"".join(pdf_parts)
 
 
+def evaluate_submissions(submissions: list, existing_resumes: list, job_keywords: str = "") -> dict:
+    """Evaluate a batch of submitted files or pasted resumes and rank them with existing ones."""
+    newly_scored = []
+    errors = []
+    for idx, sub in enumerate(submissions):
+        filename = sub.get("filename") or f"Resume_{idx + 1}.txt"
+        text = extract_resume_text(
+            filename=filename,
+            content_base64=sub.get("contentBase64", ""),
+            raw_text=sub.get("rawText", ""),
+        )
+        if len(text.strip()) < 15:
+            errors.append(
+                f"Could not read enough text from '{filename}'. If it is a scanned PDF image, try pasting the text or uploading a .docx/.txt file."
+            )
+            continue
+
+        resume_id = sub.get("id") or f"res_{int(datetime.now().timestamp() * 1000)}_{idx}"
+        scored = score_resume(
+            resume_id=resume_id,
+            filename=filename,
+            text=text,
+            job_keywords=job_keywords,
+            candidate_name_override=sub.get("candidateName", ""),
+        )
+        newly_scored.append(scored)
+
+    combined = rank_resumes(list(existing_resumes) + newly_scored)
+    return {"resumes": combined, "addedCount": len(newly_scored), "errors": errors}
+
+
 def handle_cli():
-    """Read JSON payload from stdin, run requested action, and write JSON or base64 PDF to stdout."""
+    """Read JSON payload from stdin, run requested action, and write JSON to stdout."""
     payload = json.loads(sys.stdin.read() or "{}")
     action = payload.get("action")
 
     if action == "evaluate":
-        job_keywords = payload.get("jobKeywords", "")
-        existing = payload.get("existingResumes", [])
-        submissions = payload.get("submissions", [])
-
-        newly_scored = []
-        errors = []
-        for idx, sub in enumerate(submissions):
-            filename = sub.get("filename") or f"Resume_{idx + 1}.txt"
-            text = extract_resume_text(
-                filename=filename,
-                content_base64=sub.get("contentBase64", ""),
-                raw_text=sub.get("rawText", ""),
-            )
-            if len(text.strip()) < 15:
-                errors.append(
-                    f"Could not read enough text from '{filename}'. If it is a scanned PDF image, try pasting the text or uploading a .docx/.txt file."
-                )
-                continue
-
-            resume_id = sub.get("id") or f"res_{int(datetime.now().timestamp() * 1000)}_{idx}"
-            scored = score_resume(
-                resume_id=resume_id,
-                filename=filename,
-                text=text,
-                job_keywords=job_keywords,
-                candidate_name_override=sub.get("candidateName", ""),
-            )
-            newly_scored.append(scored)
-
-        combined = rank_resumes(existing + newly_scored)
-        print(json.dumps({"resumes": combined, "addedCount": len(newly_scored), "errors": errors}))
+        result = evaluate_submissions(
+            submissions=payload.get("submissions", []),
+            existing_resumes=payload.get("existingResumes", []),
+            job_keywords=payload.get("jobKeywords", ""),
+        )
+        print(json.dumps(result))
         return
 
     if action == "rank":
